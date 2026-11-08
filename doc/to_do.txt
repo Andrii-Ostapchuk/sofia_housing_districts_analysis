@@ -1,3 +1,5 @@
 Write naming conventions in the notes.
 
-Think of a better way to measure catchment areas.
+Refactor the code, write comments.
+
+Create population csv

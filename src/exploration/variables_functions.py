@@ -23,8 +23,10 @@ parks_catchment_areas = gpd.read_file(folder + r'\parkove_400_800_1200_2000m_25_
 public_transport_catchment_areas = gpd.read_file(folder + r'\dostup_mgt_all_400_600_800m_overlap_20210300.geojson')
 
 
-healthcare_coverage = gpd.read_file(folder + r'\dkc_obsl_naselenie_grao_25_sofpl_20210100.geojson')
+healthcare_facilities = gpd.read_file(folder + r'\zdravna_infr_ge_26_sofpl_20210000.geojson')
 
+
+population = pd.read_csv(r'D:\Data Analysis\5_Projects\sofia_housing_districts_analysis\data\sofia_data\sofia_population_2011_2021.csv')
 
 
 
