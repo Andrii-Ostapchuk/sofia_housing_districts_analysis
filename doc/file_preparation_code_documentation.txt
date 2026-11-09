@@ -1,0 +1,720 @@
+==========================================================================================
+SOFIA HOUSING DISTRICTS ANALYSIS - CODE DOCUMENTATION
+==========================================================================================
+Last updated: 09.11.2026
+
+Files described in this document:
+
+  src/file_preparation/variables_functions.py
+  src/scrapers/for_rent_scraper.py
+  src/scrapers/for_sale_scraper.py
+  src/file_preparation/district_mapping.ipynb
+  src/file_preparation/accessibility.ipynb
+
+Not described here: runall.py and the other files in the doc, data and results folders.
+
+How to read this document: every file has the same parts: what it is for, what goes in,
+what comes out, and how it works step by step. Section 7 lists things worth checking.
+
+
+------------------------------------------------------------------------------------------
+1. WHAT THIS CODE DOES (THE SHORT VERSION)
+------------------------------------------------------------------------------------------
+
+The project collects apartment and house listings (for rent and for sale) in Sofia from
+the website imoti.info. It also measures how well each district and each neighborhood of
+Sofia is served by schools, kindergartens, parking, public transport, healthcare and
+parks. The measurements use map files from urbandata.sofia.bg.
+
+There are three stages:
+
+  Stage 1 - SCRAPING
+            The two scraper files download the listings and save them as CSV files.
+
+  Stage 2 - MATCHING NAMES AND MAPS  (district_mapping.ipynb)
+            The listing locations are written in different ways (for example "v.z.Boyana"
+            or "Levski"). This notebook cleans the names so that they match the
+            neighborhood names in the map file. It also calculates how much of each
+            district is covered by each neighborhood.
+
+  Stage 3 - ACCESSIBILITY NUMBERS  (accessibility.ipynb)
+            This notebook counts schools, kindergartens, parking places, public transport
+            and health facilities, and measures how much of each area is close to a park.
+            It does this for every district and every neighborhood.
+
+The helper file variables_functions.py is used by both notebooks. It loads all the map
+files and data tables once, so the notebooks do not repeat that code.
+
+
+------------------------------------------------------------------------------------------
+2. HOW THE FILES FIT TOGETHER
+------------------------------------------------------------------------------------------
+
+ORDER TO RUN:
+
+  Step 1.  for_rent_scraper.py and for_sale_scraper.py     (any order)
+           -> create sofia_for_rent_scraped.csv and sofia_for_sale_scraped.csv
+
+  Step 2.  district_mapping.ipynb
+           -> reads the two scraped CSV files and the map files
+           -> creates 3 files in results/intermediate:
+                neighborhoods_standardized.parquet
+                districts_standardized.parquet
+                neighborhoods_share_in_districts.csv
+
+  Step 3.  accessibility.ipynb
+           -> reads the 3 files from Step 2 and the map files
+           -> creates 2 files in results/intermediate:
+                districts_analysis.csv
+                neighborhoods_analysis.csv
+
+IMPORTANT: Stage 3 does not use the listings. It only needs the files from Stage 2.
+Both notebooks must be run from the first cell to the last cell, in order (see 7.3).
+
+WHO USES WHAT:
+
+  variables_functions.py  is imported by  district_mapping.ipynb  and  accessibility.ipynb
+  district_mapping.ipynb  imports:  districts, neighborhoods, to_latin_bg
+  accessibility.ipynb     imports:  schools, kindergartens, parking_spaces,
+                                    parks_catchment_areas, public_transport_catchment_areas,
+                                    healthcare_facilities, population, to_latin_bg
+
+LIBRARIES NEEDED:
+  pandas, geopandas, cyrtranslit, requests, beautifulsoup4,
+  and a parquet library (for example pyarrow) for reading and writing .parquet files.
+  The other imports (re, csv, json, time, random, os, datetime) come with Python.
+
+
+------------------------------------------------------------------------------------------
+3. WORDS USED IN THIS PROJECT
+------------------------------------------------------------------------------------------
+
+District        A big official area of the city, for example Lozenets or Vitosha.
+                Column names: obns_cyr (Cyrillic name), obns_lat (Latin name).
+                In the Bulgarian files a district is called "rajon" or "obns".
+
+Neighborhood    A smaller area inside or across districts, for example Izgrev.
+                Column names: kvname (original name), kvname_latin_standardized (clean
+                Latin name made by the code). "kv" is short for "kvartal".
+
+Listing / ad    One advertisement for a property on imoti.info.
+
+Catchment area  The area from which a place can be reached within a fixed distance.
+                Example: the "800 m park area" is everything within 800 m of a park.
+
+Geometry        The column that holds the shape of an area or the position of a point
+                on the map. A table with a geometry column is a GeoDataFrame.
+
+CRS / EPSG      The coordinate system of a map file. Most files here are in degrees.
+                EPSG:32635 uses meters. The code converts the maps to EPSG:32635 before
+                measuring areas, so areas are in square meters (m2).
+
+Standardized    A cleaned name that is written in the same way in every file, so that
+name            tables can be joined. All standardized Latin names are lowercase.
+
+Dissolve        Merge all shapes that belong together into one shape (for example all
+                rows with the same name become one row with one big shape).
+
+Spatial join    Match rows by position on the map instead of by name (for example
+(sjoin)         "which district is this school inside?").
+
+Overlay         Cut two sets of shapes against each other and keep only the parts that
+                are in both ("intersection").
+
+Parquet         A file type that keeps column types and map shapes. It is used to pass
+                map tables from one notebook to the next without losing information.
+
+
+==========================================================================================
+4. FILE: variables_functions.py
+==========================================================================================
+
+PURPOSE
+Helper file. It loads all the source files into variables and has one function that
+changes Cyrillic text into Latin letters. Other files use it with
+"from variables_functions import ...".
+
+NOTE: all the files are read at the moment the file is imported, so the first import in a
+notebook can take a few seconds.
+
+WHAT GOES IN
+All files are inside this folder (stored in the variable "folder"):
+  D:\Data Analysis\5_Projects\sofia_housing_districts_analysis\data\sofia_data\urbandata_sofia_bg
+
+VARIABLES IT CREATES
+
+  Variable                           Source file                                    Content
+  ---------------------------------  ---------------------------------------------  ----------------------------
+  districts                          districts_26_nag_20170101.geojson              District shapes
+  neighborhoods                      kvartali_26_sofpr_20190101.geojson             Neighborhood shapes
+  kindergartens                      dg_points_26_sofpr_20180808.geojson            Kindergarten points
+  schools                            uchilishta_points_26_sofpr_20180808.geojson    School points
+  parking_spaces                     parkomesta_25_cgm_20200900.geojson             Parking records
+  parks_catchment_areas              parkove_400_800_1200_2000m_25_sofpr_            Areas within 400, 800,
+                                     20190000.geojson                               1200 and 2000 m of a park
+  public_transport_catchment_areas   dostup_mgt_all_400_600_800m_overlap_           Areas within 400, 600 and
+                                     20210300.geojson                               800 m of public transport
+  healthcare_facilities              zdravna_infr_ge_26_sofpl_20210000.geojson      Health facilities, already
+                                                                                    counted per district
+  population                         ...\data\sofia_data\                           Population of each district
+                                     sofia_population_2011_2021.csv                 in 2011 and 2021
+
+The numbers in the geojson file names are dates (year, month, day), so the files come
+from different years (2017 to 2021). See 6.5.
+
+FUNCTION: to_latin_bg(name)
+  Input:   a Bulgarian Cyrillic text, for example "ЛОЗЕНЕЦ"
+  Output:  the same text in Latin letters, for example "LOZENETS"
+  How:     it uses the cyrtranslit library with the Bulgarian setting. That library writes
+           the Cyrillic letter Ъ as Ă (and ъ as ă). The function replaces these with a
+           plain A and a, so the names contain only normal letters.
+  Note:    the function keeps the case of the input. Uppercase in -> uppercase out.
+
+
+==========================================================================================
+5. FILES: for_rent_scraper.py AND for_sale_scraper.py
+==========================================================================================
+
+PURPOSE
+Download the listings for Sofia from imoti.info and save them to a CSV file.
+for_rent_scraper.py  -> listings "for rent"   (website part: /en/for-rent/grad-sofiya)
+for_sale_scraper.py  -> listings "for sale"   (website part: /en/for-sale/grad-sofiya)
+
+The two files are almost identical. Section 5.7 lists the differences.
+
+HOW TO RUN
+Run the file with Python. Everything starts in the last two lines of the file
+(the "if __name__ == '__main__'" block), which call scrape_sofia_apartments().
+The progress is printed on the screen (which page, how many links, which listing).
+
+WHAT GOES IN
+Nothing from your computer. The scraper reads the website.
+
+WHAT COMES OUT
+One CSV file (UTF-8 with BOM, so Excel shows Cyrillic correctly). The file path is
+stored in OUTPUT_FILE at the top of each scraper:
+  rent: ...\sofia_for_rent_scraped.csv
+  sale: ...\sofia_for_sale_scraped.csv
+See 7.1: the path in the scrapers is not the same as the path the notebook reads from.
+
+5.1 SETTINGS AT THE TOP OF THE FILE
+
+  SEARCH_BASE       Start of the search address on the website.
+  OUTPUT_FILE       Where the CSV file is saved.
+  HEADERS           A browser-like "User-Agent", so the website sees a normal browser.
+  LISTING_LINK_RE   A text pattern (regular expression) that finds the links to single
+                    listings in the HTML of a search page. It looks for addresses that
+                    start with /en/properties/ followed by a number and a name.
+  COLUMNS           The list and order of the columns in the CSV file.
+  DISTRICTS         The list of location names to search (see 5.5).
+  PROPERTY_TYPES    ["apartments", "houses-villas"] - both types are searched for each
+                    location.
+
+5.2 STEP 1 - FINDING THE LISTING LINKS: get_listing_links(page_url)
+  1. Downloads one search result page (waits at most 15 seconds).
+  2. If the page does not exist (error 404), returns an empty list. That means there are
+     no more pages.
+  3. For any other error it stops with an error, which is handled by the main loop (5.6).
+  4. Finds all listing links on the page and returns them as full addresses
+     (https://imoti.info + the found part). A set is used, so a link is never repeated.
+
+5.3 STEP 2 - READING ONE LISTING
+
+extract_ssr_state(soup)
+  The website embeds the data of the listing as JSON text in the page, inside a script tag
+  with the id "serverApp-state". This function reads that JSON and returns the part that
+  holds the advertisement (called "advert"). If the data is missing or broken, it
+  returns None. Reading this JSON is the main way of getting the data, because it is
+  cleaner than reading the visible page.
+
+get_listing_details(url)
+  Downloads one listing page and fills one row of data. All fields start as "N/A".
+  Every field has a main source (the JSON data) and a backup (the visible page).
+  The backup is only used if the main source is empty.
+
+  Column              Main source (JSON key)      Backup
+  ------------------  --------------------------  ----------------------------------------
+  ad_id               seo_id                      Number in the listing address
+  listing_type        pubtypetxt                  Page title (the text before " в ")
+  location            nraion + craion             The "location" element on the page
+  price_eur           price                       The "price" element on the page
+  area_sqm            price                       Text "Area: ... sq.m" in the page
+                      (key: area)
+  price_per_sqm_eur   price_kv                    Text "Price per sq.m: ..." in the page
+  floor               et                          Text "Floor ..." in the page
+  central_heating     page parameters first,      JSON key tec, then text "Central Heating:"
+                      then see backup
+  gas                 page parameters             Text "Gas:" in the page
+  description_        .description .text on the   JSON key extinfo (HTML turned into text)
+  bulgarian           page
+  features            extriArr (a list)           List items in the page, then JSON key extri
+  views               views                       Text "<number> views"
+  saves               favs                        Text "<number> Save to notebook"
+  ad_published_date   published                   The date element on the page
+  agency              agency -> name              The broker / advertiser name on the page
+  date_scraped        (not from the website)      Date and time on your computer when the
+                                                  listing was downloaded
+
+  Details worth knowing:
+  - The column area_sqm is read from the JSON key "area" (the table above shows it in
+    the backup column by mistake of layout only; there is no price involved).
+  - central_heating and gas are saved in UPPERCASE.
+  - ad_published_date: the code keeps only the date part (for example "12 March 2026")
+    from texts like "published on 12 March 2026" or "updated on 12 March 2026".
+    If that text pattern is not found, the whole text from the JSON is saved.
+  - features is a list. It is saved in the CSV as JSON text, with Cyrillic letters kept
+    readable, for example ["Parking", "Elevator"].
+  - The description is kept in Bulgarian. It is not translated.
+  - A missing value is saved as the text "N/A". It must be cleaned before analysis.
+
+5.4 URL BUILDING: format_url_slug(name)
+  Turns a location name into the form the website uses in its addresses:
+    1. lowercase
+    2. " - " becomes "-"       (Lyulin - tsentar  ->  lyulin-tsentar)
+    3. "." becomes "-"         (v.z.Boyana        ->  v-z-boyana)
+    4. spaces become "-"       (Krasna polyana 1  ->  krasna-polyana-1)
+    5. repeated "-" become one "-"
+  Final address of a search page:
+    {SEARCH_BASE}/{slug}/{property type}            (first page)
+    {SEARCH_BASE}/{slug}/{property type}/page-2     (next pages)
+
+5.5 THE LIST "DISTRICTS"
+  Despite its name, this list holds the LOCATION NAMES used by imoti.info, not only the
+  official districts. It contains neighborhoods (Mladost 1, Izgrev), "v.z." areas
+  (vilni zoni = villa zones), "zh.gr." and "m-t" areas, industrial zones (PZ, SPZ),
+  and villages around Sofia (Bankya, Bistritsa, Lozen, ...).
+  These are exactly the names that the notebook district_mapping.ipynb later has to clean
+  and match with the neighborhood map (see 6.2).
+
+5.6 STEP 3 - THE MAIN LOOP: scrape_sofia_apartments()
+  1. Creates the output folder if it does not exist. Creates the CSV file with a header
+     row if it does not exist.
+  2. For each location in DISTRICTS, and for each property type:
+       a. Starts at page 1.
+       b. Downloads the search page and finds the links.
+       c. Removes the links that were already scraped earlier in this run
+          (the set "seen_urls" remembers them). If there are no new links, it goes to
+          the next location or type.
+       d. Downloads and reads each new listing with get_listing_details().
+          If one listing fails, a message is printed and the scraper continues.
+          It waits a random 0.1 to 0.3 seconds after each listing.
+       e. Saves the whole page of listings to the CSV (append_page_to_csv).
+       f. Waits a random 0.2 to 0.5 seconds, then goes to the next page.
+     If a search page cannot be loaded, the scraper prints the error and moves on to the
+     next location or type.
+  3. The data is saved after every page. If the program stops, the earlier pages are safe.
+
+append_page_to_csv(listings, filename)
+  Adds rows to the end of the CSV file. It writes the header only if the file does not
+  exist yet. It turns the list in "features" into JSON text.
+
+5.7 DIFFERENCES: for_sale_scraper.py
+  - SEARCH_BASE and OUTPUT_FILE point to "for-sale" and sofia_for_sale_scraped.csv.
+  - Two more columns: construction_type and construction_year (after "gas").
+  - Extra code block "7.5 construction_type & construction_year":
+      * construction_year  is taken from the JSON key ybuild.
+      * construction_type  is taken from the JSON key tbuild, or from the page parameter
+        "Construction type" if tbuild is empty.
+      * tbuild looks like "Brick, 2026" or "Brick". The part before the comma is the
+        type. If ybuild was empty and a 4-digit year is after the comma, that year is
+        used as the year.
+  - Everything else is the same.
+
+
+==========================================================================================
+6. NOTEBOOKS
+==========================================================================================
+
+------------------------------------------------------------------------------------------
+6.1 THE NOTEBOOK district_mapping.ipynb  -  OVERVIEW
+------------------------------------------------------------------------------------------
+
+PURPOSE
+Make the names in all files match, so that every listing can be linked to a neighborhood
+shape on the map. Then find out how the neighborhoods are spread over the districts.
+
+WHAT GOES IN
+  - sofia_for_rent_scraped.csv and sofia_for_sale_scraped.csv
+    (folder: ...\data\housing_listings_scraped)
+  - districts and neighborhoods (from variables_functions.py)
+
+WHAT COMES OUT  (folder: ...\results\intermediate)
+  - neighborhoods_standardized.parquet
+  - districts_standardized.parquet
+  - neighborhoods_share_in_districts.csv
+
+The notebook has 5 code cells.
+
+------------------------------------------------------------------------------------------
+6.2 district_mapping.ipynb  -  CELL BY CELL
+------------------------------------------------------------------------------------------
+
+CELL 1 - Imports and loading
+  - Imports pandas, geopandas, re, and districts, neighborhoods, to_latin_bg.
+  - Reads the two scraped CSV files.
+  - districts_standardized = a copy of districts, with a new column obns_lat that
+    contains the Latin name made from obns_cyr with to_latin_bg().
+    (The original Latin column of the file is not used, because its spelling is not
+    consistent with the rest of the project.)
+  - Sets pandas to show all rows when printing a table.
+
+CELL 2 - Cleaning the location names of the listings: standardize_locations(name)
+  Cleans one location text from the scraped files so it matches the neighborhood names.
+  Rules, in the order the code applies them:
+
+  a) Two special "v.z." names are first changed to the form used in the map file:
+       "v.z. Boyana"       ->  "vilna zona Boyana"
+       "v.z. Gorna banya"  ->  "vilna zona Gorna banya"
+  b) Text parts removed:  "Sofia,"   "m-t"   "v.z."   "zh.gr."
+  c) Small places that are not in the neighborhood map are joined to the bigger
+     neighborhood they are part of:
+       Musagenitsa            -> Mladost 1
+       Doktorski pametnik     -> Tsentar
+       Oborishte              -> Tsentar
+       Eksperimentalen        -> Gorublyane
+       Kambanite              -> Malinova dolina
+       Malashevtsi            -> NPZ Hadzhi Dimitar
+       Meditsinska akademiya  -> Kriva reka
+       Pavlovo                -> Bakston
+       Reduta                 -> Poduyane
+  d) Names written differently in the two sources are made equal:
+       Tolstoy       -> Lev Tolstoy
+       Triagalnika   -> Triagalnika - Nadezhda
+       Botunets 2    -> Botunets
+  e) Special cases (use a "whole word" or "whole text" pattern, so other names are not
+     damaged):
+       SPZ                    -> Skladovo-Promishlena Zona
+       PZ                     -> Promishlena Zona
+       Levski (whole text)    -> Vasil Levski
+       Lyulin (whole text)    -> vilna zona Lyulin
+       Ovcha kupel (whole)    -> Ovcha kupel 1
+       Slatina (whole text)   -> Hristo Smirnenski
+  f) At the end: remove spaces at the start and end, and make the text lowercase.
+
+  The function is applied to both tables. The result goes into a new column
+  location_standardized (the original column "location" is kept).
+
+CELL 3 - Cleaning the neighborhood names of the map: neighborhoods_standardized
+  Goal: give every neighborhood in the map file a clean Latin name that matches the
+  location_standardized column from Cell 2.
+
+  1. nb = a copy of neighborhoods.
+  2. New column kvname_latin_standardized, made like this:
+       - If the neighborhood has a prefix in the column prefname (like "КВ." or "В.З."),
+         the prefix is removed from the name, the text is trimmed, made lowercase and
+         transliterated into Latin.
+       - Then a few spellings are repaired to match the scraped names:
+            double space in "7-mi  11-ti kilometar"      -> single space
+            "iii chast"                                  -> "3 chast"
+            "malinova dolina- gerena"                    -> "malinova dolina - gerena"
+            "simeonovo-dragalevtsi"                      -> "simeonovo - dragalevtsi"
+            "razsadnika-konjovitsa"                      -> "razsadnika"
+            "triagalnika-nadezhda"                       -> "triagalnika - nadezhda"
+            "vrana-lozen triagalnik"                     -> "vrana - lozen"
+       - If the neighborhood has no prefix, the name is only transliterated
+         (see 7.6).
+  3. Names fixed by hand, using the neighborhood id (object_id), because the original
+     data is broken or unclear:
+       131 -> skladovo-promishlena zona slatina
+       33  -> skladovo-promishlena zona moderno predgradie
+       148 -> vilna zona gorna banya
+       184 -> vilna zona boyana
+       207 -> vilna zona malinova dolina
+       173 -> vilna zona lyulin
+  4. Rows removed (by object_id), because they are duplicates, not neighborhoods, or not
+     in the listing locations:
+       268, 244   "В.З. МАНАСТИРА" duplicate, not in the locations
+       278, 57    "КВ. ИЗГРЕВ" duplicate
+       310        "ЗАПАДЕН ПАРК" is a park, not a neighborhood
+       118, 135   "КВ. ГРАДОМАН" and "В.З. ГРАДОМАН", not in the locations
+       218, 253   "В.З. ТЕРАСИТЕ" duplicate, not in the locations
+       213, 259   "В.З. УМНИ ДОЛ" and "М. УМНИ ДОЛ", not in the locations
+  5. nb.dissolve('kvname_latin_standardized'): rows with the same clean name are
+     merged into one row with one combined shape.
+     RESULT: neighborhoods_standardized  (the clean name is the table index).
+
+CELL 4 - Linking the listings to the map
+  For each of the two listing tables:
+  - Adds a column "geometry". The value is the shape of the neighborhood whose clean
+    name equals location_standardized (a lookup by name).
+  - Turns the table into a GeoDataFrame (same coordinate system as the neighborhoods).
+  - Keeps the columns in a fixed order, with location_standardized right after location.
+  Listings whose name finds no neighborhood get an empty geometry (see 7.7).
+  The rent table keeps 19 columns. The sale table keeps 21 columns (it also has
+  construction_type and construction_year).
+  NOTE: these tables only exist inside the notebook. They are not saved to a file (7.7).
+
+CELL 5 - How much of each district is covered by each neighborhood
+  Purpose: a neighborhood can lie in more than one district. This cell finds, for every
+  district, what percentage of the district area belongs to each neighborhood.
+  Later (in accessibility.ipynb) these percentages are used to estimate neighborhood
+  population and health facilities.
+
+  1. Prepares the shapes: neighborhoods (without empty names) and districts, both in
+     EPSG:32635 (meters).
+  2. total_area = the area of each district.
+  3. Overlay "intersection" between districts and neighborhoods: cuts the districts along
+     the neighborhood borders. Each piece has a district, a neighborhood and an area
+     (piece_area).
+  4. Sums piece_area for every pair (neighborhood, district).
+  5. pct_of_district = piece_area / total_area * 100.
+  6. pct_of_district_normalized: the percentages are scaled so that the neighborhoods of
+     one district add up to exactly 100. This removes the part of the district that is
+     not covered by any neighborhood (for example forest and fields), so only the built-up
+     area is shared out.
+  7. Saves the table to neighborhoods_share_in_districts.csv (columns:
+     kvname_latin_standardized, obns_lat, pct_of_district, pct_of_district_normalized).
+     A district with no neighborhood piece appears with an empty neighborhood name and 0.
+
+CELL 6 - Saving the map tables  (shown as the 5th code cell in the file)
+  Saves neighborhoods_standardized and districts_standardized as .parquet files in
+  results/intermediate. They are the starting point of accessibility.ipynb.
+
+
+------------------------------------------------------------------------------------------
+6.3 THE NOTEBOOK accessibility.ipynb  -  OVERVIEW
+------------------------------------------------------------------------------------------
+
+PURPOSE
+Calculate accessibility numbers for each district and each neighborhood of Sofia.
+
+WHAT GOES IN
+  - from variables_functions.py: schools, kindergartens, parking_spaces,
+    parks_catchment_areas, public_transport_catchment_areas, healthcare_facilities,
+    population, to_latin_bg
+  - from results/intermediate:  neighborhoods_standardized.parquet,
+    districts_standardized.parquet, neighborhoods_share_in_districts.csv
+
+WHAT COMES OUT  (folder: ...\results\intermediate, UTF-8 with BOM, no index column)
+  - districts_analysis.csv       (one row per district)
+  - neighborhoods_analysis.csv   (one row per neighborhood)
+  The columns are explained in section 6.6.
+
+The notebook has 7 code cells.
+
+------------------------------------------------------------------------------------------
+6.4 accessibility.ipynb  -  CELL BY CELL
+------------------------------------------------------------------------------------------
+
+CELL 1 - Imports and loading
+  Imports the libraries and variables and reads the three files from Stage 2.
+
+CELL 2 - Population of the districts
+  - Renames the columns of the population table:
+       Район                              -> district_cyrillic
+       Население към 1.02.2011 г. (брой)  -> population_2011
+       Население към 7.09.2021 г. (брой)  -> population_2021
+       Прираст (брой)                     -> growth_num
+       Прираст (%)                        -> growth_%
+  - Makes district_cyrillic uppercase (so it equals the names in the map file) and adds
+    district_latin (the Latin version).
+  - Adds population_2021 to districts_standardized. It is looked up by name:
+    districts_standardized['obns_cyr'] must equal district_cyrillic.
+    A district whose name is not found gets an empty value.
+
+CELL 3 - Health facilities per district
+  The health facility file does not have one row per facility. Each row says how many
+  facilities there are in a district (columns "rajon" = district and "numpoints" = count).
+  Some rows belong to several districts at the same time, written like
+  "Витоша / Овча Купел".
+
+  1. Splits the text in "rajon" at "/" into a list of districts.
+  2. Divides numpoints by the number of districts in that list. A row with 49 facilities
+     that is shared by 2 districts gives 24.5 to each. This way the total number of
+     facilities is not counted twice, but district values can have decimals.
+  3. Makes one row per district (explode) and sums the numbers per district.
+  4. Fixes two spellings so they match the district map:
+       Студентска -> Студентски
+       Подуене    -> Подуяне
+  5. Makes the names uppercase and adds district_latin.
+  6. The result is stored as healthcare_facilities_by_district and added to
+     districts_standardized as healthcare_facility_count (matched on obns_lat).
+  CHECK: the sum of healthcare_facility_count over all districts should equal the sum of
+  numpoints in the original file (see 7.4 about districts without a record).
+
+CELL 4 - Estimates for neighborhoods (population and health facilities)
+  There is no population or health data per neighborhood, only per district. So:
+  1. Takes neighborhoods_share_in_districts and adds population_2021 and
+     healthcare_facility_count of each district (matched on the Latin district name).
+  2. For each neighborhood-in-district piece:
+       neighborhood_population_estimated
+           = district population  x  pct_of_district_normalized / 100
+       neighborhood_healthcare_facility_count_estimated
+           = district health facilities  x  pct_of_district_normalized / 100
+  3. Adds up the pieces per neighborhood. A neighborhood that lies in two districts gets
+     a part from each.
+  Result: neighborhood_estimations (one row per neighborhood).
+  ASSUMPTION: people and facilities are spread evenly over the built-up area of a
+  district. These numbers are estimates, not real counts (see 6.5).
+
+CELL 5 - District-level analysis
+  First:
+  - Renames "id" to district_id.
+  - Converts districts_standardized to EPSG:32635 (meters).
+  - Adds district_area_m2 (the area of each district).
+  Then each measurement below is added to the table districts_analysis.
+
+  The counting pattern (used for schools, kindergartens, parking and public transport):
+    1. If the point file is in another coordinate system, convert it to the system of
+       the districts.
+    2. Spatial join: find the district of every point (predicate "within").
+    3. Drop the points that are not inside any district.
+    4. Count the rows per district with .size().
+       (.size() counts every row. .count() would skip rows with empty values.)
+    5. Add the count to the district table and put 0 where a district has none.
+       The column becomes a whole number.
+
+  Measurements:
+    school_count                     Number of schools inside the district.
+    kindergarten_count               Number of kindergartens inside the district.
+    parking_space_count              Number of records of the parking file inside the
+                                     district.
+    dissolved_public_transport_      Number of public transport stops whose reach area
+    catchment_area_count             touches the district. How it is made:
+                                       - The column name_ looks like "Stop name: distance".
+                                         The text before ":" is saved as "name".
+                                       - dissolve('name') merges all areas of one stop
+                                         (the 400, 600 and 800 m areas) into one shape.
+                                       - Spatial join with predicate "intersects" (any
+                                         touching or overlap counts).
+                                       - Count the stops per district.
+    park_800m_covered_area           Area of the district (in m2) that is within 800 m
+    park_800m_pct                    of a park, and the same as a percentage of the
+                                     district area (2 decimals).
+    park_2000m_covered_area          The same for 2000 m.
+    park_2000m_pct
+                                     How it is made:
+                                       - zones_800 = rows of the park file where
+                                         "tobreak" is 400 or 800, merged into one shape.
+                                       - zones_2000 = rows where "tobreak" is 400, 800,
+                                         1200 or 2000, merged into one shape.
+                                       - Overlay (intersection) of the districts with the
+                                         zone shape gives the covered part of each
+                                         district.
+                                       - pct = covered area / district area x 100.
+                                       - A district with no covered area gets 0.
+                                       - The merge uses validate='1:1', so it stops with
+                                         an error if a district name appears twice.
+
+CELL 6 - Neighborhood-level analysis
+  The same measurements as in Cell 5, now for neighborhoods:
+  - Renames "id" to neighborhood_id, turns the index back into the column
+    kvname_latin_standardized, converts to EPSG:32635, adds neighborhood_area_m2.
+  - school_count, kindergarten_count, parking_space_count: same counting pattern with
+    neighborhood_id.
+  - dissolved_public_transport_catchment_area_count: uses the stop shapes made in Cell 5.
+  - park_800m_* and park_2000m_*: uses zones_800 and zones_2000 made in Cell 5 and
+    divides by neighborhood_area_m2.
+  - At the end it merges neighborhood_estimations (Cell 4), so the table also has
+    neighborhood_population_estimated and
+    neighborhood_healthcare_facility_count_estimated.
+  IMPORTANT: Cell 6 needs variables created in Cell 5 and Cell 2 to 4 (see 7.3).
+
+CELL 7 - Saving the results
+  Saves the chosen columns of districts_analysis and neighborhoods_analysis to CSV
+  (encoding utf-8-sig so Excel shows Cyrillic letters correctly; index=False so no extra
+  row-number column).
+
+------------------------------------------------------------------------------------------
+6.5 ASSUMPTIONS AND LIMITS OF THE NUMBERS
+------------------------------------------------------------------------------------------
+
+  - Estimated values (neighborhood population and health facilities) come from the area
+    share, so they are estimates. A neighborhood with many apartment blocks will in
+    reality have more people than its area share suggests.
+  - A health facility on the border of 2 districts counts as half in each district.
+  - A count of schools, kindergartens and parking records says how MANY are in an area,
+    not how big they are or how far people are from them.
+  - Public transport is counted as the number of stops whose reach area touches the
+    area. A larger area will tend to touch more stops. Normalizing by area or population
+    is still to do.
+  - The data comes from different years: districts 2017, schools and kindergartens 2018,
+    neighborhoods and parks 2019, parking 2020, public transport and health facilities
+    2021 (years taken from the file names), population Census 2021.
+  - Areas and distances are only correct after the conversion to EPSG:32635. The code
+    does this before measuring.
+
+------------------------------------------------------------------------------------------
+6.6 OUTPUT TABLES - COLUMN MEANINGS
+------------------------------------------------------------------------------------------
+
+districts_analysis.csv  (one row per district)
+
+  district_id                                       Id of the district from the map file
+  obns_cyr                                          District name in Cyrillic
+  obns_lat                                          District name in Latin
+  district_area_m2                                  Area in square meters
+  population_2021                                   Population in 2021
+  school_count                                      Number of schools
+  kindergarten_count                                Number of kindergartens
+  parking_space_count                               Number of parking records
+  dissolved_public_transport_catchment_area_count   Number of public transport stops
+                                                    reaching the district
+  healthcare_facility_count                         Health facilities (can have decimals)
+  park_800m_covered_area                            m2 of the district within 800 m of a park
+  park_800m_pct                                     The same, in % of the district
+  park_2000m_covered_area                           m2 of the district within 2000 m of a park
+  park_2000m_pct                                    The same, in % of the district
+
+neighborhoods_analysis.csv  (one row per neighborhood)
+
+  object_id                                         Id from the neighborhood map file
+  kvname                                            Original neighborhood name
+  kvname_latin_standardized                         Clean Latin name (the key used for joins)
+  neighborhood_area_m2                              Area in square meters
+  neighborhood_population_estimated                 ESTIMATED population (see 6.5)
+  school_count                                      Number of schools
+  kindergarten_count                                Number of kindergartens
+  parking_space_count                               Number of parking records
+  dissolved_public_transport_catchment_area_count   Number of public transport stops
+                                                    reaching the neighborhood
+  neighborhood_healthcare_facility_count_estimated  ESTIMATED health facilities
+  park_800m_covered_area, park_800m_pct             Park coverage within 800 m
+  park_2000m_covered_area, park_2000m_pct           Park coverage within 2000 m
+
+neighborhoods_share_in_districts.csv
+
+  kvname_latin_standardized                         Clean neighborhood name
+  obns_lat                                          District name in Latin
+  pct_of_district                                   % of the district area that belongs to
+                                                    this neighborhood
+  pct_of_district_normalized                        The same, scaled so that each district
+                                                    adds up to 100
+
+Scraped listing files (sofia_for_rent_scraped.csv / sofia_for_sale_scraped.csv)
+
+  url, ad_id, listing_type, location, price_eur, area_sqm, price_per_sqm_eur, floor,
+  central_heating, gas, [construction_type, construction_year - sale file only],
+  description_bulgarian, features, views, saves, ad_published_date, agency, date_scraped
+  Missing values are written as "N/A". The notebook district_mapping.ipynb adds
+  location_standardized and geometry in memory (see 6.2, Cell 4).
+
+
+==========================================================================================
+7. THINGS TO KEEP IN MIND
+==========================================================================================
+
+7.1  RUNNING A SCRAPER TWICE ADDS THE SAME LISTINGS AGAIN
+     The scrapers add rows to the end of an existing CSV file. The memory of already seen
+     links (seen_urls) is empty at every start. If you run a scraper again, move or
+     delete the old file first, or remove duplicates by ad_id afterwards.
+
+7.2  RUN THE NOTEBOOKS FROM TOP TO BOTTOM
+     In accessibility.ipynb the neighborhood cell (Cell 6) uses variables made earlier:
+     zones_800, zones_2000, dissolved_public_transport_catchment_areas and
+     neighborhood_estimations. Some cells also change a variable in place (for example
+     renaming columns or converting the coordinate system). The safest way is:
+     Restart the kernel, then "Run All".
+
+7.3  STOPS WITH THE SAME NAME ARE MERGED
+     dissolve('name') joins all areas that have the same stop name into one shape. If two
+     different stops have the same name, they count as one stop.
+
+7.4  FIXED FILE PATHS
+     All paths start with D:\Data Analysis\5_Projects\sofia_housing_districts_analysis\...
+     and are written into the code. On another computer, or in the GitHub version, they
+     have to be changed (for example to paths built from the project folder).
+
+==========================================================================================
+END OF DOCUMENT
+==========================================================================================

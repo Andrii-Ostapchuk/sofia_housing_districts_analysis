@@ -22,7 +22,7 @@ from datetime import datetime
 # ----------------------------------------------------------------------
 
 SEARCH_BASE = "https://imoti.info/en/for-sale/grad-sofiya"
-OUTPUT_FILE = r"D:\Data Analysis\Projects\Sofia Housing\files\scraped\sofia_for_sale_scraped.csv"
+OUTPUT_FILE = r"D:\Data Analysis\5_Projects\sofia_housing_districts_analysis\data\housing_listings_scraped\sofia_for_sale_scraped.csv"
 
 HEADERS = {
     "User-Agent": (

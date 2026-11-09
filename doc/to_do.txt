@@ -1,5 +1,1 @@
-Write naming conventions in the notes.
-
-Refactor the code, write comments.
-
-Create population csv
+Create a PostgreSQL database.
