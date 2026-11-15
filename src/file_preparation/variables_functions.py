@@ -33,3 +33,18 @@ def to_latin_bg(name):
     """
     name = cyrtranslit.to_latin(name, 'bg')
     return name.replace('Ă', 'A').replace('ă', 'a') # Removing special characters
+
+def string_to_numeric(name):
+    """
+    Converts string values into numeric.
+    """
+    name = pd.to_numeric(
+    name
+    .astype(str)
+    .str.replace('\xa0', '', regex=False)  # Remove non-breaking spaces
+    .str.replace(' ', '', regex=False)     # Remove standard spaces
+    .str.replace(',', '.', regex=False),   # Replace decimal commas with dots
+    errors='coerce'                        # Turns 'On request' into NaN
+)
+    return name
+
