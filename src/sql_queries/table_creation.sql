@@ -1,12 +1,10 @@
-CREATE SCHEMA IF NOT EXISTS bronze;
-
 
 -- =============================================================================
--- 1. bronze.districts_analysis   (24 rows, one per district)
+-- 1. districts_analysis   (24 rows, one per district)
 -- =============================================================================
-DROP TABLE IF EXISTS bronze.districts_analysis;
+DROP TABLE IF EXISTS districts_analysis;
 
-CREATE TABLE bronze.districts_analysis (
+CREATE TABLE districts_analysis (
     district_id                                      INTEGER,
     obns_cyr                                         VARCHAR(15),              -- district name in Cyrillic
     obns_lat                                         VARCHAR(15),              -- district name in Latin letters
@@ -25,11 +23,11 @@ CREATE TABLE bronze.districts_analysis (
 
 
 -- =============================================================================
--- 2. bronze.neighborhoods_analysis   (286 rows, one per neighborhood)
+-- 2. neighborhoods_analysis   (286 rows, one per neighborhood)
 -- =============================================================================
-DROP TABLE IF EXISTS bronze.neighborhoods_analysis;
+DROP TABLE IF EXISTS neighborhoods_analysis;
 
-CREATE TABLE bronze.neighborhoods_analysis (
+CREATE TABLE neighborhoods_analysis (
     object_id                                         INTEGER,
     kvname                                            VARCHAR(30),              -- original neighborhood name
     kvname_latin_standardized                         VARCHAR(50),              -- clean Latin name (empty in 1 row, see notes)
@@ -48,14 +46,14 @@ CREATE TABLE bronze.neighborhoods_analysis (
 
 
 -- =============================================================================
--- 3. bronze.sofia_for_rent_scraped   (10,462 rows, one per scraped listing)
+-- 3. sofia_for_rent_scraped   (10,462 rows, one per scraped listing)
 -- =============================================================================
-DROP TABLE IF EXISTS bronze.sofia_for_rent_scraped;
+DROP TABLE IF EXISTS sofia_for_rent_scraped;
 
-CREATE TABLE bronze.sofia_for_rent_scraped (
+CREATE TABLE sofia_for_rent_scraped (
     url                    TEXT,
     ad_id                  BIGINT,           -- NOT unique: some listings were scraped twice
-    listing_type           VARCHAR(12),             -- Studio, 1 bedroom, House, ...
+    listing_type           VARCHAR(30),             -- Studio, 1 bedroom, House, ...
     location               VARCHAR(40),             -- location text as shown on the website
     location_standardized  VARCHAR(40),             -- cleaned name made in district_mapping.ipynb
     price_eur              NUMERIC(12,2),
@@ -75,15 +73,15 @@ CREATE TABLE bronze.sofia_for_rent_scraped (
 
 
 -- =============================================================================
--- 4. bronze.sofia_for_sale_scraped   (24,714 rows, one per scraped listing)
+-- 4. sofia_for_sale_scraped   (24,714 rows, one per scraped listing)
 --    Same as the rent table, plus construction_type and construction_year.
 -- =============================================================================
-DROP TABLE IF EXISTS bronze.sofia_for_sale_scraped;
+DROP TABLE IF EXISTS sofia_for_sale_scraped;
 
-CREATE TABLE bronze.sofia_for_sale_scraped (
+CREATE TABLE sofia_for_sale_scraped (
     url                    TEXT,
     ad_id                  BIGINT,           -- NOT unique: some listings were scraped twice
-    listing_type           VARCHAR(12),
+    listing_type           VARCHAR(30),
     location               VARCHAR(40),
     location_standardized  VARCHAR(40),
     price_eur              NUMERIC(12,2),
@@ -104,9 +102,9 @@ CREATE TABLE bronze.sofia_for_sale_scraped (
 );
 
 
-DROP TABLE IF EXISTS bronze.neighborhood_share_in_districts;
+DROP TABLE IF EXISTS neighborhood_share_in_districts;
 
-CREATE TABLE bronze.neighborhood_share_in_districts (
+CREATE TABLE neighborhood_share_in_districts (
     kvname_latin_standardized  VARCHAR(50),
     obns_lat                   VARCHAR(15),
     pct_of_district            NUMERIC,
