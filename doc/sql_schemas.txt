@@ -1,2 +1,0 @@
-BRONZE: Raw data after python cleaning.
-SILVER: Normalized data.
